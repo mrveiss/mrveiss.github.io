@@ -33,3 +33,12 @@ jobs:
       # indistinguishable from broken. No network: every boundary is mocked.
       - name: Test freshness drift classification
         run: python3 scripts/test_check_freshness.py
+
+      # The docs build must never enable jekyll-optional-front-matter (#15). Here it
+      # checks this repository's own files; the pages workflow also checks the
+      # checked-out AutoBot-AI docs config.
+      - name: Guard against jekyll-optional-front-matter
+        run: python3 scripts/check_docs_config.py
+
+      - name: Test the publishing scripts
+        run: python3 scripts/test_publish_scripts.py

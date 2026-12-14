@@ -32,7 +32,12 @@ ROOT = Path(__file__).resolve().parent.parent
 PAGE = ROOT / "index.html"
 LIVE = "https://mrveiss.github.io/"
 REPO = os.environ.get("GITHUB_REPOSITORY", "mrveiss/mrveiss.github.io")
-PAGES_WORKFLOW = "dynamic/pages/pages-build-deployment"
+# The named workflow that builds and deploys the site (.github/workflows/pages.yml).
+# Under the legacy build the run was a generated workflow with no matchable name,
+# which is why a workflow_run trigger on it was inert (#3); a named one is matchable.
+PAGES_WORKFLOW_FILE = "pages.yml"
+# Conclusions of a finished deploy run that mean the site was NOT updated.
+FAILED_CONCLUSIONS = ("failure", "cancelled", "timed_out", "startup_failure")
 STUCK_AFTER = timedelta(minutes=30)
 TIMEOUT = 20
 SETTLE_ATTEMPTS = 3
@@ -64,10 +69,15 @@ def api(path: str) -> dict | None:
 
 
 def latest_pages_run() -> dict | None:
-    data = api(f"repos/{REPO}/actions/runs?per_page=20")
-    if not data:
-        return None
-    runs = [r for r in data.get("workflow_runs", []) if r.get("path") == PAGES_WORKFLOW]
+    """Newest run of the deploy workflow on `main`, whatever its state.
+
+    Filtered to `main` so a pull-request or branch dispatch run (build only, never
+    deployed) is never mistaken for the deploy the live site should reflect.
+    """
+    data = api(f"repos/{REPO}/actions/workflows/{PAGES_WORKFLOW_FILE}/runs"
+               "?branch=main&per_page=10")
+    runs = (data or {}).get("workflow_runs", [])
+    runs = [r for r in runs if r.get("event") != "pull_request"]
     return runs[0] if runs else None
 
 
@@ -155,6 +165,22 @@ def _settle(want_hash: str) -> int | None:
     return None
 
 
+def check_last_deploy(run: dict | None) -> int:
+    """Called when the bytes match: a deploy that FAILED is still a finding.
+
+    Matching bytes only prove the root page is current. The docs half of the site
+    can be stale behind a failed or cancelled deploy while index.html is unchanged,
+    and `page_build` -- which fires only when a deploy completes -- never saw that
+    (#14). A workflow run reports its own failure, so the run is read here.
+    """
+    if run is not None and run.get("conclusion") in FAILED_CONCLUSIONS:
+        print(f"::error title=Last deploy {run['conclusion']}::The root page matches, but "
+              f"the newest deploy run {run['id']} ended {run['conclusion']}, so the site "
+              f"was NOT updated by it. {run.get('html_url', '')}")
+        return DRIFT
+    return OK
+
+
 def main() -> int:
     if not PAGE.exists():
         print(f"COULD NOT CHECK: {PAGE} is missing -- nothing was compared")
@@ -172,9 +198,11 @@ def main() -> int:
 
     if want_hash == got_hash:
         print("\nIN SYNC: the served page is byte-identical to this repository.")
-        return OK
+        return check_last_deploy(latest_pages_run())
 
     settled = _settle(want_hash)
+    if settled == OK:
+        return check_last_deploy(latest_pages_run())
     if settled is not None:
         return settled
 

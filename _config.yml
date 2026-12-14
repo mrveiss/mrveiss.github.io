@@ -22,11 +22,13 @@ theme: jekyll-theme-minimal
 
 # Neither of these is site content. `scripts/` holds the CI checkers, which Jekyll
 # would otherwise publish at /scripts/ and list in sitemap.xml; README.md documents
-# this repository for the people working in it. `.github/` needs no entry -- Jekyll
-# already ignores dot-directories.
+# this repository for the people working in it; `docs-build/` holds the Gemfile for
+# the /AutoBot-AI/ docs build (the root build uses the github-pages gem set). `.github/` needs no entry --
+# Jekyll already ignores dot-directories.
 exclude:
   - README.md
   - scripts
+  - docs-build
   - assets/make_card.py
 
 plugins:

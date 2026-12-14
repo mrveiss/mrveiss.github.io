@@ -56,6 +56,9 @@ without building when both this repository's commit and the AutoBot-AI `docs/` t
 SHA are unchanged. Scheduled runs are delayed or shed, so a docs landing can wait
 hours: **dispatch the workflow to publish one immediately.** A pull request that
 touches the workflow or its scripts runs the build without deploying.
+Until AutoBot-AI's own project site is switched off, it still serves `/AutoBot-AI/`,
+so the live `build-info.json` is not found and every scheduled run builds. That fails
+safe; the skip starts working at the cutover (#15).
 
 **What each build records.** `/AutoBot-AI/build-info.json` (both commits and the docs
 tree SHA) and `/AutoBot-AI/manifest.sha256` (every published file with its SHA-256).

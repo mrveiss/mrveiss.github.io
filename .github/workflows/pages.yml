@@ -45,8 +45,9 @@ on:
 permissions:
   contents: read
 
+# PR runs build only, so they queue in their own group and can never replace a pending deploy.
 concurrency:
-  group: pages
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
   cancel-in-progress: false
 
 env:
@@ -70,7 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           ref="${DOCS_REF:-main}"
-          [[ "$ref" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::bad docs_ref"; exit 1; }
+          [[ "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ && "$ref" != *..* ]] || { echo "::error::bad docs_ref"; exit 1; }
           sha=$(gh api "repos/mrveiss/AutoBot-AI/commits/${ref}" --jq .sha)
           tree=$(gh api "repos/mrveiss/AutoBot-AI/git/trees/${sha}" \
             --jq '.tree[] | select(.path=="docs") | .sha')
@@ -178,13 +179,16 @@ jobs:
       - name: Write build-info.json and the SHA-256 manifest
         env:
           DOCS_REF: ${{ inputs.docs_ref || 'main' }}
+          SITE_COMMIT: ${{ github.sha }}
+          DOCS_SHA: ${{ needs.plan.outputs.docs_sha }}
+          DOCS_TREE: ${{ needs.plan.outputs.docs_tree }}
         run: >-
           python3 scripts/build_info.py
           --site _site
           --out-dir _site/AutoBot-AI
-          --site-commit "${{ github.sha }}"
-          --autobot-commit "${{ needs.plan.outputs.docs_sha }}"
-          --autobot-docs-tree "${{ needs.plan.outputs.docs_tree }}"
+          --site-commit "$SITE_COMMIT"
+          --autobot-commit "$DOCS_SHA"
+          --autobot-docs-tree "$DOCS_TREE"
           --autobot-ref "$DOCS_REF"
 
       # After the manifest, so the manifest describes the real tree and not its copy.

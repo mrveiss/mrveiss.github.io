@@ -78,7 +78,7 @@ checked on the real host while AutoBot-AI's own project site still shadows
 **Pages setting.** Settings → Pages → Build and deployment → Source must be
 **GitHub Actions**. While it is *Deploy from a branch* the deploy job cannot succeed.
 
-Do not re-run or cancel a deploy to hurry it: runs share one `pages` concurrency
+Do not re-run or cancel a deploy to hurry it: deploy runs share one `pages-deploy` concurrency
 group and queue, and a cancelled run is a failed deploy that `freshness` will report.
 
 ## The social card

@@ -9,37 +9,38 @@ name: freshness
 on:
   # A cron cannot be made reliable by asking harder. Measured on this repository:
   # `*/30` delivered 3 runs in 5h51m where ~12 were requested, with gaps of 2h02m
-  # and 3h49m. The drift window this check exists for was 40 MINUTES, so cron alone
-  # would most likely have missed it. Hence the event trigger below; the cron is a
-  # backstop, not the primary mechanism.
+  # and 3h49m. So the cron is the backstop, not the primary mechanism.
   #
   # '7,37' rather than '*/30': same cadence, off the :00 and :30 minutes where every
   # scheduled job on the platform collides and gets shed first.
   schedule:
     - cron: '7,37 * * * *'
 
-  # `page_build` is GitHub's own event for exactly this: it fires when a push to the
-  # Pages publishing source finishes building. This repository uses the legacy Pages
-  # build (`build_type: legacy`), which is what emits it.
+  # The site is now built and deployed by the named `pages` workflow, so its own
+  # COMPLETION is the event -- and unlike `page_build` (which only the legacy build
+  # emits, and only when a deploy completes) a workflow run completes as `failure`
+  # or `cancelled` when the deploy fails, and the check then reports it (#14).
+  # The earlier workflow_run attempt was inert only because the generated legacy
+  # workflow had no matchable name; this one does.
   #
-  # This REPLACES a `workflow_run` trigger on "pages build and deployment", which was
-  # measured inert: across two deploys after it was installed -- one at 04:37 and a
-  # clean one at 08:08 -- `?event=workflow_run` reported total_count 0. A generated
-  # workflow (dynamic/pages/pages-build-deployment) is evidently not matchable by
-  # name. It was removed rather than left in place: an inert trigger reads as
-  # coverage, which is worse than an absent one.
-  #
-  # UNVERIFIED in the same way its predecessor was: whether `page_build` actually
-  # fires here is not known until observed. If the next deploy produces no
-  # page_build-triggered run, cron is the only mechanism and the 40-minute detection
-  # target is NOT met -- say that on #3 rather than ticking the criterion.
-  page_build:
+  # BLIND SPOTS, stated rather than hidden:
+  #  - A job still QUEUED waiting for a runner has not completed, so no event fires.
+  #    Every job has `timeout-minutes`, which bounds a hang once it is running;
+  #    a job that never gets a runner is caught only by the cron below and the
+  #    `Deploy stuck` branch in check_freshness.py (30 minute threshold), so the
+  #    bound for that case is the cron's delivery, which is shed and unbounded.
+  #  - UNVERIFIED until observed: that this trigger fires for the first real run.
+  #    If a `pages` run completes with no freshness run following it, say so on #14
+  #    rather than ticking the criterion.
+  workflow_run:
+    workflows: [pages]
+    types: [completed]
 
   workflow_dispatch:
 
 permissions:
   contents: read
-  actions: read # to tell a queued deploy from a cancelled one
+  actions: read # to read the pages workflow's runs: tells queued from cancelled from failed
 
 concurrency:
   group: freshness
@@ -47,6 +48,8 @@ concurrency:
 
 jobs:
   compare:
+    # A pull-request run of `pages` is build-only and deploys nothing.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

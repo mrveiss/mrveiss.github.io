@@ -1,0 +1,213 @@
+# Builds and deploys the whole site: the root page (as the legacy Pages build did)
+# and the AutoBot docs, which stay authored in mrveiss/AutoBot-AI `docs/` and are
+# checked out here at build time, then served under /AutoBot-AI/ (#15).
+#
+# REQUIRES Settings -> Pages -> Build and deployment -> Source: "GitHub Actions".
+# While the source is still "Deploy from a branch" the deploy job cannot succeed.
+#
+# No self-hosted runner anywhere: every job is `ubuntu-latest`.
+name: pages
+
+on:
+  push:
+    branches: [main]
+  # Build only (the deploy job is skipped): shows the workflow and the guards work
+  # before anything is published.
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/pages.yml
+      - docs-build/**
+      - scripts/build_info.py
+      - scripts/check_docs_config.py
+      - _config.yml
+  # Docs land in AutoBot-AI with no event here, so a schedule picks them up. It
+  # compares the AutoBot-AI `docs/` tree SHA and this repository's commit with the
+  # live build-info.json and exits without building when both match. Scheduled runs
+  # are shed and delayed (measured: 3 runs in 5h51m for a */30 cron), so publishing
+  # can lag a docs landing by hours; dispatch for an immediate publish.
+  schedule:
+    - cron: '17 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      docs_ref:
+        description: mrveiss/AutoBot-AI branch, tag or commit to build (default main)
+        required: false
+        default: main
+      preview_path:
+        description: >-
+          TEMPORARY. Also publish the docs output under /<preview_path>/ and disallow
+          that path in robots.txt, to verify the output while AutoBot-AI's own Pages
+          site still shadows /AutoBot-AI/. Remove by running again with it empty.
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  LIVE_INFO_URL: https://mrveiss.github.io/AutoBot-AI/build-info.json
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      docs_sha: ${{ steps.plan.outputs.docs_sha }}
+      docs_tree: ${{ steps.plan.outputs.docs_tree }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DOCS_REF: ${{ inputs.docs_ref }}
+          EVENT: ${{ github.event_name }}
+          SITE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          ref="${DOCS_REF:-main}"
+          [[ "$ref" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::bad docs_ref"; exit 1; }
+          sha=$(gh api "repos/mrveiss/AutoBot-AI/commits/${ref}" --jq .sha)
+          tree=$(gh api "repos/mrveiss/AutoBot-AI/git/trees/${sha}" \
+            --jq '.tree[] | select(.path=="docs") | .sha')
+          [ -n "$sha" ] && [ -n "$tree" ] || { echo "::error::could not resolve docs"; exit 1; }
+          echo "AutoBot-AI ${ref} = ${sha}, docs tree ${tree}"
+          build=true
+          if [ "$EVENT" = schedule ]; then
+            live=$(curl -fsS --max-time 20 "$LIVE_INFO_URL" || echo '{}')
+            if [ "$(jq -r .site_commit <<<"$live")" = "$SITE_SHA" ] &&
+               [ "$(jq -r .autobot_ai_docs_tree <<<"$live")" = "$tree" ]; then
+              build=false
+              echo "Deployed build-info.json matches both repositories: nothing to build."
+            fi
+          fi
+          {
+            echo "build=${build}"
+            echo "docs_sha=${sha}"
+            echo "docs_tree=${tree}"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BUNDLE_GEMFILE: ${{ github.workspace }}/docs-build/Gemfile
+      JEKYLL_ENV: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # Public repository, so the default token is enough. A dot-directory, because
+      # Jekyll ignores those: the root build must not see the docs sources.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: mrveiss/AutoBot-AI
+          ref: ${{ needs.plan.outputs.docs_sha }}
+          path: .autobot-src
+          sparse-checkout: docs
+          persist-credentials: false
+
+      # Must be able to fail the build. See plan section 1.5 / #15.
+      - name: Guard against jekyll-optional-front-matter
+        run: python3 scripts/check_docs_config.py .autobot-src/docs/_config.yml
+
+      # The github-pages gem set, as the legacy build uses, so the root output matches.
+      - uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697  # v1.0.13
+        with:
+          source: ./
+          destination: ./_site
+
+      - name: Take ownership of the root build output
+        run: sudo chown -R "$(id -u):$(id -g)" _site
+
+      - uses: ruby/setup-ruby@78c62f2208e480ce3d5ae4dfd9b9e181acf48b63  # v1.344.0
+        with:
+          ruby-version: '3.3'
+
+      # Frozen only once a lock is committed; until then Bundler resolves afresh and
+      # the resolved lock is uploaded below so it can be committed.
+      - name: Install docs gems
+        id: gems
+        working-directory: docs-build
+        run: |
+          if [ -f Gemfile.lock ]; then
+            bundle config set --local frozen true
+            echo "lock=committed" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::docs-build/Gemfile.lock is not committed; gem versions float"
+            echo "lock=generated" >> "$GITHUB_OUTPUT"
+          fi
+          bundle install
+
+      - name: Build the docs into _site/AutoBot-AI
+        run: >-
+          bundle exec jekyll build
+          --source .autobot-src/docs
+          --config .autobot-src/docs/_config.yml
+          --baseurl /AutoBot-AI
+          --destination _site/AutoBot-AI
+
+      - name: Upload the resolved Gemfile.lock
+        if: steps.gems.outputs.lock == 'generated'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: docs-gemfile-lock
+          path: docs-build/Gemfile.lock
+          if-no-files-found: error
+
+      # Preview only: a copy of the docs output under another path, so the same bytes
+      # can be fetched from the real host while /AutoBot-AI/ is shadowed by the
+      # project site. The path is disallowed in every robots.txt group, because a
+      # crawler follows the group naming it, not the wildcard.
+      - name: Publish the preview copy
+        if: inputs.preview_path != ''
+        env:
+          PREVIEW: ${{ inputs.preview_path }}
+        run: |
+          set -euo pipefail
+          [[ "$PREVIEW" =~ ^[a-z0-9][a-z0-9-]{2,40}$ ]] || { echo "::error::bad preview_path"; exit 1; }
+          [ ! -e "_site/$PREVIEW" ] || { echo "::error::preview_path collides with a site path"; exit 1; }
+          sed -i "/^User-agent:/a Disallow: /${PREVIEW}/" _site/robots.txt
+          echo "PREVIEW_DIR=${PREVIEW}" >> "$GITHUB_ENV"
+
+      - name: Write build-info.json and the SHA-256 manifest
+        env:
+          DOCS_REF: ${{ inputs.docs_ref || 'main' }}
+        run: >-
+          python3 scripts/build_info.py
+          --site _site
+          --out-dir _site/AutoBot-AI
+          --site-commit "${{ github.sha }}"
+          --autobot-commit "${{ needs.plan.outputs.docs_sha }}"
+          --autobot-docs-tree "${{ needs.plan.outputs.docs_tree }}"
+          --autobot-ref "$DOCS_REF"
+
+      # After the manifest, so the manifest describes the real tree and not its copy.
+      - name: Copy the docs output to the preview path
+        if: inputs.preview_path != ''
+        run: cp -r _site/AutoBot-AI "_site/${PREVIEW_DIR}"
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+      contents: read
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1

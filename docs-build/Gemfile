@@ -1,0 +1,20 @@
+# Toolchain for the /AutoBot-AI/ docs build (see .github/workflows/pages.yml).
+#
+# Based on AutoBot-AI docs/Gemfile, which stays the source of the CONTENT; the
+# toolchain lives here because this repository builds and publishes the site. Keep
+# the three gems in step with that file when it changes.
+#
+# Gemfile.lock is deliberately absent until it is generated: no lock may be written
+# by hand. The first workflow run uploads the one Bundler resolved as the
+# `docs-gemfile-lock` artifact; commit it here, after which the build installs with
+# `frozen` set and gem versions stop floating.
+source "https://rubygems.org"
+
+gem "jekyll", "~> 4.3"
+gem "just-the-docs", "~> 0.10"
+gem "jekyll-seo-tag"
+
+# The docs site renders only files that carry YAML front matter; the rest are copied
+# verbatim. Adding the plugin that makes front matter optional would render ~650
+# more Markdown files and change published URLs -- scripts/check_docs_config.py
+# fails the build if it is ever enabled.

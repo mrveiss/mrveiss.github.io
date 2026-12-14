@@ -83,7 +83,8 @@ class SettleOnCacheLag(unittest.TestCase):
         want = (cf.ROOT / "index.html").read_bytes()
         responses = [b"stale bytes", want]
         with mock.patch.object(cf, "fetch_live", side_effect=responses), \
-             mock.patch.object(cf.time, "sleep"):
+             mock.patch.object(cf.time, "sleep"), \
+             mock.patch.object(cf, "latest_pages_run", return_value=None):
             self.assertEqual(cf.main(), cf.OK)
 
     def test_persistent_mismatch_falls_through_to_explain(self):
@@ -91,6 +92,32 @@ class SettleOnCacheLag(unittest.TestCase):
              mock.patch.object(cf.time, "sleep"), \
              mock.patch.object(cf, "latest_pages_run", return_value=None):
             self.assertEqual(cf.main(), cf.DRIFT)
+
+
+class FailedDeploy(unittest.TestCase):
+    """#14: a deploy that failed or was cancelled is reported even when bytes match."""
+
+    def test_failed_deploys_are_drift(self):
+        for conclusion in ("failure", "cancelled", "timed_out"):
+            with self.subTest(conclusion=conclusion):
+                self.assertEqual(cf.check_last_deploy(run("completed", conclusion)), cf.DRIFT)
+
+    def test_success_and_absent_and_in_flight_are_ok(self):
+        for r in (run("completed", "success"), run("in_progress"), None):
+            self.assertEqual(cf.check_last_deploy(r), cf.OK)
+
+    def test_matching_bytes_with_failed_deploy_is_drift(self):
+        want = (cf.ROOT / "index.html").read_bytes()
+        with mock.patch.object(cf, "fetch_live", return_value=want), \
+             mock.patch.object(cf, "latest_pages_run",
+                               return_value=run("completed", "failure")):
+            self.assertEqual(cf.main(), cf.DRIFT)
+
+    def test_pull_request_runs_are_not_the_deploy(self):
+        pr = dict(run("completed", "failure"), event="pull_request")
+        push = dict(run("completed", "success"), event="push")
+        with mock.patch.object(cf, "api", return_value={"workflow_runs": [pr, push]}):
+            self.assertEqual(cf.latest_pages_run(), push)
 
 
 if __name__ == "__main__":

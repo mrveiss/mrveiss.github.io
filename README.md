@@ -26,27 +26,57 @@ primary, two derived — rather than presenting a row of three equal cards.
 ```
 index.html    the landing page — hand-authored, no front matter
 _config.yml   Jekyll config: sitemap plugin, theme for future Markdown, exclusions
+docs-build/   Gemfile (and lock) for the /AutoBot-AI/ docs build — excluded from the site
 robots.txt    crawler policy, including named AI agents
 llms.txt      llmstxt.org summary for agents
 assets/       social-card.png (served, used as og:image) + make_card.py (excluded)
-scripts/      CI checkers — excluded from the build
+scripts/      CI checkers and publishing helpers — excluded from the build
 README.md     this file — excluded from the build, not served
 ```
 
 ## Deploying
 
-Push to `main`. GitHub Pages builds and serves it; there is nothing else to do.
+The site is built and deployed by `.github/workflows/pages.yml` (a Pages **workflow**
+build, not the legacy branch build). Push to `main` and it runs; there is nothing
+else to do. It builds two things into one artifact, all on `ubuntu-latest`:
 
-**Push once, then leave it alone for 20+ minutes.** Pages deploys are exclusive and
-the queue is slow. Do **not** `POST /pages/builds` to hurry one along — that cancels
-the deploy already in flight, and the API then reports the cancellation as
-`"Page build failed."` with a null detail, indistinguishable from a real content
-failure. `gh run list` is the only view that shows whether a runner actually holds
-the job. Two of three deploys on the first day of this repository died to that nudge.
+- `/` — this page, `robots.txt`, `llms.txt`, `sitemap.xml`, the social card. Source: this
+  repository, built with the `github-pages` gem set as the legacy build did.
+- `/AutoBot-AI/` — the docs site. Source: `docs/` of
+  [mrveiss/AutoBot-AI](https://github.com/mrveiss/AutoBot-AI), checked out at build time
+  and built with its own `docs/_config.yml`, `--baseurl /AutoBot-AI`, and the `Gemfile`
+  in `docs-build/`.
 
-`/pages/builds/latest` is a positional alias, not a handle: a newer build re-points
-it, so anything watching it can silently follow two different builds and never see
-the first one's failure. Key a watcher to the run id.
+The docs stay authored in AutoBot-AI; nothing is copied into this repository.
+
+**Triggers.** Push to `main`; a schedule every two hours; and manual dispatch
+(`gh workflow run pages.yml -f docs_ref=<branch|tag|sha>`; `docs_ref` defaults to
+`main`). The scheduled run reads the live `/AutoBot-AI/build-info.json` and exits
+without building when both this repository's commit and the AutoBot-AI `docs/` tree
+SHA are unchanged. Scheduled runs are delayed or shed, so a docs landing can wait
+hours: **dispatch the workflow to publish one immediately.** A pull request that
+touches the workflow or its scripts runs the build without deploying.
+
+**What each build records.** `/AutoBot-AI/build-info.json` (both commits and the docs
+tree SHA) and `/AutoBot-AI/manifest.sha256` (every published file with its SHA-256).
+
+**Gems.** `docs-build/Gemfile.lock` pins the docs toolchain. If it is missing, the run
+warns and uploads the lock Bundler resolved as the `docs-gemfile-lock` artifact:
+commit that file, and later builds install with `frozen` set. The build fails if the
+Jekyll config or a Gemfile enables `jekyll-optional-front-matter`, since that would
+render ~650 more Markdown files and change published URLs.
+
+**Preview path (temporary).** Dispatching with `preview_path=<name>` also publishes the
+docs output under `/<name>/` and disallows it in `robots.txt`, so the output can be
+checked on the real host while AutoBot-AI's own project site still shadows
+`/AutoBot-AI/`. Dispatch again with it empty to remove it. Delete the input from
+`pages.yml` once the cutover is verified.
+
+**Pages setting.** Settings → Pages → Build and deployment → Source must be
+**GitHub Actions**. While it is *Deploy from a branch* the deploy job cannot succeed.
+
+Do not re-run or cancel a deploy to hurry it: runs share one `pages` concurrency
+group and queue, and a cancelled run is a failed deploy that `freshness` will report.
 
 ## The social card
 
@@ -119,6 +149,12 @@ silently alter the page.
 
 The freshness check does **not** catch a stale page immediately, and the figure is
 worth knowing before trusting a green tick.
+
+**Historical, for the legacy build.** The freshness check now triggers on the `pages`
+workflow's completion (`workflow_run`), which also fires when a deploy fails or is
+cancelled -- the case `page_build` could not see (#14). Its blind spot is a job that
+never gets a runner: it never completes, so only the cron below catches it. The
+figures that follow were measured for `page_build`, not for the new trigger.
 
 Measured on the first `page_build`-triggered run, decomposed:
 
